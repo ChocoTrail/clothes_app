@@ -6,27 +6,19 @@ compatibility_reasons <- list(
   purple_top_frenchroast_bottom = "purple_top_with_frenchroast_bottom"
 )
 
-catalog_items_for_outfits <- function(catalog, item_category, prefix) {
+catalog_items_for_outfits <- function(catalog, role) {
   catalog |>
-    dplyr::filter(category == item_category) |>
-    dplyr::transmute(
-      item_id,
-      color,
-      active
-    ) |>
-    dplyr::arrange(item_id) |>
-    dplyr::rename_with(
-      ~ paste0(prefix, "_", .x),
-      dplyr::everything()
-    )
+    dplyr::filter(.data$category == role) |>
+    dplyr::select(item_id, color) |>
+    dplyr::rename_with(~ paste0(role, "_", .x))
 }
 
 generate_outfits <- function(catalog) {
-  tops <- catalog_items_for_outfits(catalog, "top", "top")
-  bottoms <- catalog_items_for_outfits(catalog, "bottom", "bottom")
-  shoes <- catalog_items_for_outfits(catalog, "shoes", "shoes")
-
-  tidyr::crossing(tops, bottoms, shoes) |>
+  tidyr::crossing(
+    catalog_items_for_outfits(catalog, "top"),
+    catalog_items_for_outfits(catalog, "bottom"),
+    catalog_items_for_outfits(catalog, "shoes")
+  ) |>
     dplyr::mutate(
       outfit_id = paste(
         top_item_id,

@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "locale": "C",
+  "locale": "en_US",
   "platform": "4.6.1",
   "metadata": {
     "appmode": "shiny",
@@ -1239,28 +1239,28 @@
       "checksum": "1e7482cb922a8c62b95e17307f8b7670"
     },
     "R/app_server.R": {
-      "checksum": "d6f1c36a4d5d9955706757d418e87721"
+      "checksum": "3370db759bf7d9be4c4847078b9ef1d6"
     },
     "R/app_ui.R": {
       "checksum": "1bd6b1e963b3e68fbd91f7bbefd03813"
     },
     "R/catalog.R": {
-      "checksum": "9c8098d2eb112e7089dc3e4661801c1e"
+      "checksum": "65ec54dc4bdbd48d3b70313f733c1470"
     },
     "R/config.R": {
-      "checksum": "0bccc07f0d001b36ca374cf9a7b10022"
+      "checksum": "5490b53aedce67bcf4fe3b6e96bc7c92"
     },
     "R/database.R": {
-      "checksum": "555e6d7f3c649a20bcedc66d2587f0c9"
+      "checksum": "33f4f743bb44cd260e1d4a91ef404800"
     },
     "R/recommendation_state.R": {
-      "checksum": "851a9cfd1f9b6361ee6e89e6c3b8fb40"
+      "checksum": "08712221d94af628dec42b9299b3bdc3"
     },
     "R/recommendation.R": {
-      "checksum": "2be12e4af0a7ac3e67e987ad7bb6c7b8"
+      "checksum": "6f2f14270a887fa7fc62db3bd7b38add"
     },
     "R/ui_components.R": {
-      "checksum": "b9cfd91d545ed756fa8961c105f71e0b"
+      "checksum": "5e7fe74ecef7bd4f38caa8b2d01b0d5b"
     },
     "www/brand/apple-touch-icon.png": {
       "checksum": "d5a86b4058ad3db16894f339e9d9e7f6"

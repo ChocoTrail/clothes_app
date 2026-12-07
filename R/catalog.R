@@ -13,58 +13,43 @@ validate_weather_mode <- function(
   invisible(weather_mode)
 }
 
-read_runtime_catalog <- function(
-  connection,
-  config = clothes_app_config
-) {
-  items <- DBI::dbGetQuery(
-    connection,
-    sprintf(
-      paste(
-        "SELECT item_id, item_name, category, color, season, img_url,",
-        "active, catalog_publication_id, published_at",
-        "FROM %s",
-        "ORDER BY item_id"
-      ),
-      db_table_name(connection, "clothing_items", config)
-    )
-  ) |>
-    tibble::as_tibble()
-
-  outfits <- DBI::dbGetQuery(
-    connection,
-    sprintf(
-      paste(
-        "SELECT outfit_id, top_item_id, bottom_item_id, shoes_item_id,",
-        "is_compatible, exclusion_reason, catalog_publication_id, published_at",
-        "FROM %s",
-        "ORDER BY outfit_id"
-      ),
-      db_table_name(connection, "outfits", config)
-    )
-  ) |>
-    tibble::as_tibble()
-
-  list(items = items, outfits = outfits)
-}
-
 read_eligible_catalog_outfits <- function(
   connection,
   weather_mode,
   config = clothes_app_config
 ) {
-  catalog <- read_runtime_catalog(connection, config)
+  read_table <- function(columns, table) {
+    DBI::dbGetQuery(
+      connection,
+      sprintf(
+        "SELECT %s FROM %s ORDER BY 1",
+        columns,
+        db_table_name(connection, table, config)
+      )
+    ) |>
+      tibble::as_tibble()
+  }
+
   eligible_catalog_outfits(
-    catalog$items,
-    catalog$outfits,
+    read_table(
+      "item_id, item_name, category, season, img_url, active",
+      "clothing_items"
+    ),
+    read_table(
+      paste(
+        "outfit_id, top_item_id, bottom_item_id, shoes_item_id,",
+        "is_compatible, catalog_publication_id"
+      ),
+      "outfits"
+    ),
     weather_mode,
     config
   )
 }
 
-catalog_items_for_role <- function(catalog, category, role) {
+catalog_items_for_role <- function(catalog, role) {
   catalog |>
-    dplyr::filter(.data$category == category) |>
+    dplyr::filter(.data$category == role) |>
     dplyr::transmute(
       "{role}_item_id" := .data$item_id,
       "{role}_item_name" := .data$item_name,
@@ -82,15 +67,17 @@ eligible_catalog_outfits <- function(
 ) {
   validate_weather_mode(weather_mode, config)
 
-  top_items <- catalog_items_for_role(catalog, "top", "top")
-  bottom_items <- catalog_items_for_role(catalog, "bottom", "bottom")
-  shoes_items <- catalog_items_for_role(catalog, "shoes", "shoes")
-
   outfits |>
     dplyr::filter(.data$is_compatible) |>
-    dplyr::inner_join(top_items, by = "top_item_id") |>
-    dplyr::inner_join(bottom_items, by = "bottom_item_id") |>
-    dplyr::inner_join(shoes_items, by = "shoes_item_id") |>
+    dplyr::inner_join(catalog_items_for_role(catalog, "top"), by = "top_item_id") |>
+    dplyr::inner_join(
+      catalog_items_for_role(catalog, "bottom"),
+      by = "bottom_item_id"
+    ) |>
+    dplyr::inner_join(
+      catalog_items_for_role(catalog, "shoes"),
+      by = "shoes_item_id"
+    ) |>
     dplyr::filter(
       .data$top_active,
       .data$bottom_active,

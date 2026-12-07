@@ -1,2 +1,5 @@
-# Server-side secret required once MotherDuck integration begins.
+# Copy to .Renviron (ignored by Git). No quotes around values.
+# Needed only for MotherDuck access.
 MOTHERDUCK_TOKEN=
+# Optional: local (default) or motherduck.
+# CLOTHES_APP_DATABASE_TARGET=local

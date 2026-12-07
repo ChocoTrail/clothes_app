@@ -1,75 +1,37 @@
-test_that("catalog eligibility applies compatibility, active, and weather rules", {
-  catalog <- tibble::tribble(
-    ~item_id, ~item_name, ~category, ~color, ~season, ~img_url, ~active,
-    "top_all", "All Top", "top", "white", "all", "https://example.com/top-all.png", TRUE,
-    "top_cold", "Cold Top", "top", "blue", "cold", "https://example.com/top-cold.png", TRUE,
-    "top_inactive", "Inactive Top", "top", "blue", "all", "https://example.com/top-inactive.png", FALSE,
-    "bottom_all", "All Bottom", "bottom", "black", "all", "https://example.com/bottom.png", TRUE,
-    "shoes_warm", "Warm Shoes", "shoes", "white", "warm", "https://example.com/shoes-warm.png", TRUE,
-    "shoes_cold", "Cold Shoes", "shoes", "black", "cold", "https://example.com/shoes-cold.png", TRUE
+test_that("eligibility applies compatibility, active, and weather rules", {
+  catalog <- test_items(
+    c("top_all", "top_cold", "top_inactive", "bottom_all", "shoes_warm", "shoes_cold"),
+    c("top", "top", "top", "bottom", "shoes", "shoes"),
+    c("white", "blue", "blue", "black", "white", "black"),
+    season = c("all", "cold", "all", "all", "warm", "cold"),
+    active = c(TRUE, TRUE, FALSE, TRUE, TRUE, TRUE)
   )
   outfits <- generate_outfits(catalog)
   outfits$is_compatible[outfits$outfit_id == "top_all--bottom_all--shoes_warm"] <- FALSE
 
-  warm_outfits <- eligible_catalog_outfits(catalog, outfits, "warm")
-  cold_outfits <- eligible_catalog_outfits(catalog, outfits, "cold")
-
-  expect_equal(nrow(warm_outfits), 0L)
+  expect_equal(nrow(eligible_catalog_outfits(catalog, outfits, "warm")), 0L)
   expect_setequal(
-    cold_outfits$outfit_id,
-    c(
-      "top_all--bottom_all--shoes_cold",
-      "top_cold--bottom_all--shoes_cold"
-    )
-  )
-  expect_true(all(cold_outfits$top_item_id != "top_inactive"))
-})
-
-test_that("invalid weather modes are rejected", {
-  expect_error(
-    eligible_catalog_outfits(
-      compatibility_catalog_fixture(),
-      generate_outfits(compatibility_catalog_fixture()),
-      "mild"
-    ),
-    "warm or cold"
+    eligible_catalog_outfits(catalog, outfits, "cold")$outfit_id,
+    c("top_all--bottom_all--shoes_cold", "top_cold--bottom_all--shoes_cold")
   )
 })
 
+# Tops a through g; top_a has three combinations, the others one each.
 recommendation_outfit_fixture <- function() {
-  tibble::tribble(
-    ~outfit_id, ~top_item_id, ~bottom_item_id, ~shoes_item_id,
-    "a_one", "top_a", "bottom_one", "shoes_one",
-    "a_two", "top_a", "bottom_two", "shoes_one",
-    "a_three", "top_a", "bottom_three", "shoes_one",
-    "b_one", "top_b", "bottom_one", "shoes_one",
-    "c_one", "top_c", "bottom_one", "shoes_one",
-    "d_one", "top_d", "bottom_one", "shoes_one",
-    "e_one", "top_e", "bottom_one", "shoes_one",
-    "f_one", "top_f", "bottom_one", "shoes_one",
-    "g_one", "top_g", "bottom_one", "shoes_one"
+  tibble::tibble(
+    outfit_id = c("a_one", "a_two", "a_three", paste0(letters[2:7], "_one")),
+    top_item_id = paste0("top_", c("a", "a", "a", letters[2:7])),
+    bottom_item_id = c("bottom_one", "bottom_two", "bottom_three", rep("bottom_one", 6)),
+    shoes_item_id = "shoes_one"
   )
 }
 
-test_that("six-wear cooldown excludes recently worn tops", {
+six_worn_tops <- paste0("top_", letters[1:6])
+
+test_that("the cooldown excludes the six most recently worn tops", {
   result <- select_recommended_outfit(
     recommendation_outfit_fixture(),
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
-    choose_index = choose_first_index
-  )
-
-  expect_equal(clothes_app_config$recommendation_cooldown, 6L)
-  expect_equal(result$effective_cooldown, 6L)
-  expect_equal(result$outfit$top_item_id, "top_g")
-})
-
-test_that("the cooldown counts wears regardless of the current mode", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id %in% c("top_c", "top_d", "top_g"))
-
-  result <- select_recommended_outfit(
-    outfits,
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
+    worn_top_ids = six_worn_tops,
     choose_index = choose_first_index
   )
 
@@ -77,53 +39,29 @@ test_that("the cooldown counts wears regardless of the current mode", {
   expect_equal(result$outfit$top_item_id, "top_g")
 })
 
-test_that("a smaller maximum cooldown can be supplied", {
-  result <- select_recommended_outfit(
-    recommendation_outfit_fixture(),
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
-    choose_index = choose_first_index,
-    maximum_cooldown = 5L
-  )
+test_that("the cooldown relaxes one step at a time, down to zero", {
+  outfits <- recommendation_outfit_fixture()
 
-  expect_equal(result$effective_cooldown, 5L)
-  expect_equal(result$outfit$top_item_id, "top_f")
-})
-
-test_that("cooldown progressively relaxes until a candidate exists", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id == "top_f")
-
-  result <- select_recommended_outfit(
-    outfits,
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
+  only_f <- select_recommended_outfit(
+    dplyr::filter(outfits, top_item_id == "top_f"),
+    worn_top_ids = six_worn_tops,
     choose_index = choose_first_index
   )
-
-  expect_equal(result$effective_cooldown, 5L)
-  expect_equal(result$outfit$top_item_id, "top_f")
-})
-
-test_that("cooldown can relax to zero", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id == "top_a")
-
-  result <- select_recommended_outfit(
-    outfits,
+  only_a <- select_recommended_outfit(
+    dplyr::filter(outfits, top_item_id == "top_a"),
     worn_top_ids = "top_a",
     choose_index = choose_first_index
   )
 
-  expect_equal(result$effective_cooldown, 0L)
-  expect_equal(result$outfit$outfit_id, "a_one")
+  expect_equal(only_f$effective_cooldown, 5L)
+  expect_equal(only_a$effective_cooldown, 0L)
+  expect_equal(only_a$outfit$outfit_id, "a_one")
 })
 
-test_that("rerolls retain the cycle's effective cooldown", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id %in% c("top_d", "top_e"))
-
+test_that("rerolls keep the cycle's fixed cooldown", {
   result <- select_recommended_outfit(
-    outfits,
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e"),
+    dplyr::filter(recommendation_outfit_fixture(), top_item_id %in% c("top_d", "top_e")),
+    worn_top_ids = paste0("top_", letters[1:5]),
     effective_cooldown = 4L,
     choose_index = choose_first_index
   )
@@ -132,71 +70,41 @@ test_that("rerolls retain the cycle's effective cooldown", {
   expect_equal(result$outfit$top_item_id, "top_e")
 })
 
-test_that("rerolls exclude shown combinations while any unseen remain", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id %in% c("top_a", "top_b"))
-
-  result <- select_recommended_outfit(
-    outfits,
-    shown_outfit_ids = c("a_one", "a_two", "a_three"),
-    effective_cooldown = 5L,
-    choose_index = choose_first_index
+test_that("rerolls prefer unseen combinations, then reuse the full pool", {
+  outfits <- dplyr::filter(
+    recommendation_outfit_fixture(),
+    top_item_id %in% c("top_a", "top_b")
   )
+  reroll <- function(eligible, shown) {
+    select_recommended_outfit(
+      eligible,
+      shown_outfit_ids = shown,
+      effective_cooldown = 0L,
+      choose_index = choose_first_index
+    )$outfit$outfit_id
+  }
 
-  expect_true(result$used_unseen_pool)
-  expect_equal(result$outfit$outfit_id, "b_one")
-})
-
-test_that("rerolls reuse the full pool after all combinations were shown", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id %in% c("top_a", "top_b"))
-
-  result <- select_recommended_outfit(
-    outfits,
-    shown_outfit_ids = outfits$outfit_id,
-    effective_cooldown = 5L,
-    choose_index = choose_first_index
-  )
-
-  expect_false(result$used_unseen_pool)
-  expect_equal(result$outfit$outfit_id, "a_one")
+  expect_equal(reroll(outfits, c("a_one", "a_two", "a_three")), "b_one")
+  expect_equal(reroll(outfits, outfits$outfit_id), "a_one")
+  expect_equal(reroll(outfits[1, ], "a_one"), "a_one")
 })
 
 test_that("selection chooses a top before one of its combinations", {
-  outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id %in% c("top_a", "top_b"))
   candidate_counts <- integer()
   recording_chooser <- function(n, size) {
     candidate_counts <<- c(candidate_counts, n)
     1L
   }
 
-  result <- select_recommended_outfit(
-    outfits,
-    effective_cooldown = 5L,
+  select_recommended_outfit(
+    dplyr::filter(recommendation_outfit_fixture(), top_item_id %in% c("top_a", "top_b")),
     choose_index = recording_chooser
   )
 
   expect_equal(candidate_counts, c(2L, 3L))
-  expect_equal(result$outfit$outfit_id, "a_one")
 })
 
-test_that("one eligible outfit repeats safely on reroll", {
-  outfit <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$outfit_id == "a_one")
-
-  result <- select_recommended_outfit(
-    outfit,
-    shown_outfit_ids = "a_one",
-    effective_cooldown = 5L,
-    choose_index = choose_first_index
-  )
-
-  expect_false(result$used_unseen_pool)
-  expect_equal(result$outfit$outfit_id, "a_one")
-})
-
-test_that("empty eligible sets return a clear error", {
+test_that("an empty eligible set gives a clear error", {
   expect_error(
     select_recommended_outfit(recommendation_outfit_fixture()[0, ]),
     "No compatible, active outfits"

@@ -47,7 +47,3 @@ Contains exactly one row with `settings_id = 'singleton'`. It stores the persist
 A read-only view of recommendations whose status is `worn`. It exposes
 `worn_on` plus the snapshotted names and image URLs. Results are ordered by the
 actual wear date, with recommendation ID as the deterministic tie-breaker.
-
-During the schema update, existing worn recommendations derive `worn_on` from
-their former `resolved_at` values in Pacific time. The old resolution timestamp
-is then removed rather than retained as a saved-at field.

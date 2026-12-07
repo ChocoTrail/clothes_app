@@ -1,14 +1,5 @@
-authenticate_catalog_sheet <- function() {
-  googlesheets4::gs4_auth(
-    email = TRUE,
-    scopes = "spreadsheets.readonly"
-  )
-
-  invisible(TRUE)
-}
-
 read_catalog_sheet <- function(config = clothes_app_config) {
-  authenticate_catalog_sheet()
+  googlesheets4::gs4_auth(email = TRUE, scopes = "spreadsheets.readonly")
 
   googlesheets4::read_sheet(
     ss = config$spreadsheet_id,
@@ -17,10 +8,6 @@ read_catalog_sheet <- function(config = clothes_app_config) {
     .name_repair = "minimal"
   ) |>
     tibble::as_tibble()
-}
-
-catalog_table_name <- function(connection, table, config = clothes_app_config) {
-  db_table_name(connection, table, config)
 }
 
 read_published_catalog <- function(
@@ -32,10 +19,9 @@ read_published_catalog <- function(
     sprintf(
       paste(
         "SELECT item_id, item_name, category, color, season, img_url, active",
-        "FROM %s",
-        "ORDER BY item_id"
+        "FROM %s ORDER BY item_id"
       ),
-      catalog_table_name(connection, "clothing_items", config)
+      db_table_name(connection, "clothing_items", config)
     )
   ) |>
     tibble::as_tibble()
@@ -51,50 +37,49 @@ read_published_outfits <- function(
       paste(
         "SELECT outfit_id, top_item_id, bottom_item_id, shoes_item_id,",
         "is_compatible, exclusion_reason",
-        "FROM %s",
-        "ORDER BY outfit_id"
+        "FROM %s ORDER BY outfit_id"
       ),
-      catalog_table_name(connection, "outfits", config)
+      db_table_name(connection, "outfits", config)
     )
   ) |>
     tibble::as_tibble()
 }
 
-joined_columns_differ <- function(joined, columns) {
-  differences <- purrr::map(
-    columns,
-    function(column) {
-      incoming <- joined[[paste0(column, "_incoming")]]
-      existing <- joined[[paste0(column, "_existing")]]
-      equal <- (
-        (is.na(incoming) & is.na(existing))
-        | (!is.na(incoming) & !is.na(existing) & incoming == existing)
-      )
-      !equal
-    }
-  )
-
-  Reduce(`|`, differences)
-}
-
-compare_catalog_rows <- function(incoming, existing, id_column, columns) {
-  new_rows <- dplyr::anti_join(incoming, existing, by = id_column)
-  missing_rows <- dplyr::anti_join(existing, incoming, by = id_column)
+compare_catalog_rows <- function(incoming, existing, id_column) {
+  columns <- setdiff(names(incoming), id_column)
   joined <- dplyr::inner_join(
     incoming,
     existing,
     by = id_column,
     suffix = c("_incoming", "_existing")
   )
-  changed <- joined_columns_differ(joined, columns)
+  changed <- purrr::map(columns, function(column) {
+    incoming_values <- joined[[paste0(column, "_incoming")]]
+    existing_values <- joined[[paste0(column, "_existing")]]
+    !dplyr::coalesce(
+      incoming_values == existing_values,
+      is.na(incoming_values) & is.na(existing_values)
+    )
+  }) |>
+    purrr::reduce(`|`, .init = rep(FALSE, nrow(joined)))
 
   list(
-    new_ids = new_rows[[id_column]],
-    missing_ids = missing_rows[[id_column]],
+    new_ids = dplyr::anti_join(incoming, existing, by = id_column)[[id_column]],
+    missing_ids = dplyr::anti_join(existing, incoming, by = id_column)[[id_column]],
     updated_ids = joined[[id_column]][changed],
     unchanged_ids = joined[[id_column]][!changed],
     joined = joined
   )
+}
+
+count_rows <- function(connection, table, config = clothes_app_config) {
+  DBI::dbGetQuery(
+    connection,
+    sprintf(
+      "SELECT count(*) AS n FROM %s",
+      db_table_name(connection, table, config)
+    )
+  )$n
 }
 
 build_catalog_publish_plan <- function(
@@ -105,39 +90,16 @@ build_catalog_publish_plan <- function(
 ) {
   existing_catalog <- read_published_catalog(connection, config)
   existing_outfits <- read_published_outfits(connection, config)
+  items <- compare_catalog_rows(catalog, existing_catalog, "item_id")
+  combinations <- compare_catalog_rows(outfits, existing_outfits, "outfit_id")
 
-  item_comparison <- compare_catalog_rows(
-    catalog,
-    existing_catalog,
-    "item_id",
-    setdiff(catalog_source_columns(), "item_id")
-  )
-  outfit_comparison <- compare_catalog_rows(
-    outfits,
-    existing_outfits,
-    "outfit_id",
-    setdiff(names(outfits), "outfit_id")
-  )
-
-  category_changes <- item_comparison$joined |>
+  category_changes <- items$joined |>
     dplyr::filter(category_incoming != category_existing)
-  outfit_identity_changes <- outfit_comparison$joined |>
-    dplyr::filter(
-      top_item_id_incoming != top_item_id_existing
-      | bottom_item_id_incoming != bottom_item_id_existing
-      | shoes_item_id_incoming != shoes_item_id_existing
-    )
 
   issues <- dplyr::bind_rows(
-    new_catalog_issue(
-      character(),
-      integer(),
-      character(),
-      character(),
-      character()
-    ),
+    no_catalog_issues(),
     purrr::map_dfr(
-      item_comparison$missing_ids,
+      items$missing_ids,
       ~ new_catalog_issue(
         "error",
         NA_integer_,
@@ -146,26 +108,21 @@ build_catalog_publish_plan <- function(
         "Previously published item is missing; restore it with active = FALSE."
       )
     ),
-    purrr::map_dfr(
-      seq_len(nrow(category_changes)),
-      function(index) {
-        new_catalog_issue(
-          "error",
-          NA_integer_,
-          "category",
-          category_changes$item_id[index],
-          paste0(
-            "Published category cannot change from ",
-            category_changes$category_existing[index],
-            " to ",
-            category_changes$category_incoming[index],
-            "."
-          )
-        )
-      }
+    new_catalog_issue(
+      rep("error", nrow(category_changes)),
+      NA_integer_,
+      "category",
+      category_changes$item_id,
+      paste0(
+        "Published category cannot change from ",
+        category_changes$category_existing,
+        " to ",
+        category_changes$category_incoming,
+        "."
+      )
     ),
     purrr::map_dfr(
-      outfit_comparison$missing_ids,
+      combinations$missing_ids,
       ~ new_catalog_issue(
         "error",
         NA_integer_,
@@ -173,246 +130,144 @@ build_catalog_publish_plan <- function(
         .x,
         "Previously generated outfit is absent from the current combination set."
       )
-    ),
-    purrr::map_dfr(
-      outfit_identity_changes$outfit_id,
-      ~ new_catalog_issue(
-        "error",
-        NA_integer_,
-        "outfit_id",
-        .x,
-        "Published outfit component IDs cannot change for an existing outfit ID."
-      )
-    )
-  )
-
-  summary <- tibble::tibble(
-    entity = c("clothing_items", "outfits"),
-    existing = c(nrow(existing_catalog), nrow(existing_outfits)),
-    incoming = c(nrow(catalog), nrow(outfits)),
-    new = c(
-      length(item_comparison$new_ids),
-      length(outfit_comparison$new_ids)
-    ),
-    updated = c(
-      length(item_comparison$updated_ids),
-      length(outfit_comparison$updated_ids)
-    ),
-    unchanged = c(
-      length(item_comparison$unchanged_ids),
-      length(outfit_comparison$unchanged_ids)
-    )
-  )
-
-  protected_counts <- tibble::tibble(
-    protected_object = c("app_settings", "recommendations"),
-    rows = c(
-      DBI::dbGetQuery(
-        connection,
-        sprintf(
-          "SELECT count(*) AS n FROM %s",
-          catalog_table_name(connection, "app_settings", config)
-        )
-      )$n,
-      DBI::dbGetQuery(
-        connection,
-        sprintf(
-          "SELECT count(*) AS n FROM %s",
-          catalog_table_name(connection, "recommendations", config)
-        )
-      )$n
     )
   )
 
   list(
-    summary = summary,
-    protected_counts = protected_counts,
+    summary = tibble::tibble(
+      entity = c("clothing_items", "outfits"),
+      existing = c(nrow(existing_catalog), nrow(existing_outfits)),
+      incoming = c(nrow(catalog), nrow(outfits)),
+      new = lengths(list(items$new_ids, combinations$new_ids)),
+      updated = lengths(list(items$updated_ids, combinations$updated_ids)),
+      unchanged = lengths(list(items$unchanged_ids, combinations$unchanged_ids))
+    ),
+    protected_counts = tibble::tibble(
+      protected_object = c("app_settings", "recommendations"),
+      rows = c(
+        count_rows(connection, "app_settings", config),
+        count_rows(connection, "recommendations", config)
+      )
+    ),
     issues = issues
   )
 }
 
-new_catalog_publication_id <- function(connection) {
-  db_new_uuid(connection)
-}
-
-publication_timestamp <- function(connection) {
-  DBI::dbGetQuery(
-    connection,
-    "SELECT current_timestamp AS published_at"
-  )$published_at[[1]]
-}
-
-stage_table_name <- function(connection, table) {
-  as.character(DBI::dbQuoteIdentifier(connection, table))
-}
-
-create_catalog_staging_tables <- function(
+# Upserts the staged rows into one production table. Existing rows are
+# updated in place and new rows are inserted; nothing is deleted.
+upsert_from_staging <- function(
   connection,
+  table,
+  staging_table,
+  id_column,
+  update_columns,
   config = clothes_app_config
 ) {
-  items_stage <- stage_table_name(connection, "catalog_items_staging")
-  outfits_stage <- stage_table_name(connection, "catalog_outfits_staging")
+  target <- db_table_name(connection, table, config)
 
   DBI::dbExecute(
     connection,
-    sprintf("DROP TABLE IF EXISTS %s", outfits_stage)
-  )
-  DBI::dbExecute(
-    connection,
-    sprintf("DROP TABLE IF EXISTS %s", items_stage)
-  )
-  DBI::dbExecute(
-    connection,
     sprintf(
-      "CREATE TEMP TABLE %s AS SELECT * FROM %s WHERE FALSE",
-      items_stage,
-      catalog_table_name(connection, "clothing_items", config)
+      "UPDATE %s AS target SET %s FROM %s AS stage WHERE target.%s = stage.%s",
+      target,
+      paste0(update_columns, " = stage.", update_columns, collapse = ", "),
+      staging_table,
+      id_column,
+      id_column
     )
   )
   DBI::dbExecute(
     connection,
     sprintf(
-      "CREATE TEMP TABLE %s AS SELECT * FROM %s WHERE FALSE",
-      outfits_stage,
-      catalog_table_name(connection, "outfits", config)
+      paste(
+        "INSERT INTO %s SELECT stage.* FROM %s AS stage",
+        "LEFT JOIN %s AS existing USING (%s)",
+        "WHERE existing.%s IS NULL"
+      ),
+      target,
+      staging_table,
+      target,
+      id_column,
+      id_column
     )
   )
-
-  invisible(list(items = items_stage, outfits = outfits_stage))
 }
 
-update_catalog_from_staging <- function(
-  connection,
-  staging,
-  config = clothes_app_config
-) {
-  items_table <- catalog_table_name(connection, "clothing_items", config)
-  outfits_table <- catalog_table_name(connection, "outfits", config)
-
+stage_rows <- function(connection, table, staging_table, rows, config) {
   DBI::dbExecute(
     connection,
     sprintf(
-      paste(
-        "UPDATE %s AS target",
-        "SET item_name = stage.item_name,",
-        "category = stage.category,",
-        "color = stage.color,",
-        "season = stage.season,",
-        "img_url = stage.img_url,",
-        "active = stage.active,",
-        "catalog_publication_id = stage.catalog_publication_id,",
-        "published_at = stage.published_at",
-        "FROM %s AS stage",
-        "WHERE target.item_id = stage.item_id"
-      ),
-      items_table,
-      staging$items
+      "CREATE OR REPLACE TEMP TABLE %s AS SELECT * FROM %s WHERE FALSE",
+      staging_table,
+      db_table_name(connection, table, config)
     )
   )
-  DBI::dbExecute(
-    connection,
-    sprintf(
-      paste(
-        "INSERT INTO %s",
-        "SELECT stage.* FROM %s AS stage",
-        "LEFT JOIN %s AS existing USING (item_id)",
-        "WHERE existing.item_id IS NULL"
-      ),
-      items_table,
-      staging$items,
-      items_table
-    )
-  )
-
-  DBI::dbExecute(
-    connection,
-    sprintf(
-      paste(
-        "UPDATE %s AS target",
-        "SET is_compatible = stage.is_compatible,",
-        "exclusion_reason = stage.exclusion_reason,",
-        "catalog_publication_id = stage.catalog_publication_id,",
-        "published_at = stage.published_at",
-        "FROM %s AS stage",
-        "WHERE target.outfit_id = stage.outfit_id"
-      ),
-      outfits_table,
-      staging$outfits
-    )
-  )
-  DBI::dbExecute(
-    connection,
-    sprintf(
-      paste(
-        "INSERT INTO %s",
-        "SELECT stage.* FROM %s AS stage",
-        "LEFT JOIN %s AS existing USING (outfit_id)",
-        "WHERE existing.outfit_id IS NULL"
-      ),
-      outfits_table,
-      staging$outfits,
-      outfits_table
-    )
-  )
-
-  invisible(NULL)
+  DBI::dbAppendTable(connection, staging_table, rows)
 }
 
 publish_catalog_transaction <- function(
   connection,
   catalog,
   outfits,
-  publication_id = NULL,
+  publication_id = db_new_uuid(connection),
   config = clothes_app_config
 ) {
-  if (is.null(publication_id)) {
-    publication_id <- new_catalog_publication_id(connection)
-  }
-
-  if (
-    length(publication_id) != 1L
-    || is.na(publication_id)
-    || !nzchar(trimws(publication_id))
-  ) {
-    stop("Catalog publication ID must be one non-empty value.", call. = FALSE)
-  }
-
   receipt <- DBI::dbWithTransaction(connection, {
     plan <- build_catalog_publish_plan(connection, catalog, outfits, config)
 
     if (catalog_has_errors(plan)) {
-      stop(
-        "Catalog publication failed its existing-catalog checks.",
-        call. = FALSE
-      )
+      stop("Catalog publication failed its existing-catalog checks.", call. = FALSE)
     }
 
-    published_at <- publication_timestamp(connection)
-    catalog_rows <- catalog |>
-      dplyr::mutate(
-        catalog_publication_id = publication_id,
-        published_at = published_at
-      )
-    outfit_rows <- outfits |>
-      dplyr::mutate(
-        catalog_publication_id = publication_id,
-        published_at = published_at
-      )
-
-    staging <- create_catalog_staging_tables(connection, config)
-    DBI::dbAppendTable(connection, "catalog_items_staging", catalog_rows)
-    DBI::dbAppendTable(connection, "catalog_outfits_staging", outfit_rows)
-
-    update_catalog_from_staging(connection, staging, config)
-
-    DBI::dbExecute(
+    published_at <- DBI::dbGetQuery(
       connection,
-      sprintf("DROP TABLE %s", staging$outfits)
+      "SELECT current_timestamp AS published_at"
+    )$published_at[[1]]
+    publication <- list(
+      catalog_publication_id = publication_id,
+      published_at = published_at
     )
-    DBI::dbExecute(
+
+    stage_rows(
       connection,
-      sprintf("DROP TABLE %s", staging$items)
+      "clothing_items",
+      "catalog_items_staging",
+      dplyr::mutate(catalog, !!!publication),
+      config
     )
+    stage_rows(
+      connection,
+      "outfits",
+      "catalog_outfits_staging",
+      dplyr::mutate(outfits, !!!publication),
+      config
+    )
+
+    upsert_from_staging(
+      connection,
+      "clothing_items",
+      "catalog_items_staging",
+      "item_id",
+      c(
+        "item_name", "category", "color", "season", "img_url", "active",
+        "catalog_publication_id", "published_at"
+      ),
+      config
+    )
+    upsert_from_staging(
+      connection,
+      "outfits",
+      "catalog_outfits_staging",
+      "outfit_id",
+      c(
+        "is_compatible", "exclusion_reason",
+        "catalog_publication_id", "published_at"
+      ),
+      config
+    )
+
+    DBI::dbExecute(connection, "DROP TABLE catalog_outfits_staging")
+    DBI::dbExecute(connection, "DROP TABLE catalog_items_staging")
 
     list(
       publication_id = publication_id,

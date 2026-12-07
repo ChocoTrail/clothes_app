@@ -8,8 +8,7 @@ read_recommendation_state <- function(
       paste(
         "SELECT settings_id, weather_mode, active_recommendation_id,",
         "state_version, updated_at",
-        "FROM %s",
-        "WHERE settings_id = ?"
+        "FROM %s WHERE settings_id = ?"
       ),
       db_table_name(connection, "app_settings", config)
     ),
@@ -21,35 +20,22 @@ read_recommendation_state <- function(
     stop("The singleton application settings row is missing.", call. = FALSE)
   }
 
-  active_id <- settings$active_recommendation_id[[1]]
-  recommendation <- if (is.na(active_id)) {
-    tibble::tibble()
-  } else {
-    DBI::dbGetQuery(
-      connection,
-      sprintf(
-        "SELECT * FROM %s WHERE recommendation_id = ?",
-        db_table_name(connection, "recommendations", config)
-      ),
-      params = list(active_id)
-    ) |>
-      tibble::as_tibble()
-  }
-
-  if (!is.na(active_id) && nrow(recommendation) != 1L) {
-    stop(
-      "The active recommendation pointer does not resolve to one row.",
-      call. = FALSE
-    )
-  }
+  recommendation <- DBI::dbGetQuery(
+    connection,
+    sprintf(
+      "SELECT * FROM %s WHERE recommendation_id = ?",
+      db_table_name(connection, "recommendations", config)
+    ),
+    params = list(settings$active_recommendation_id[[1]])
+  ) |>
+    tibble::as_tibble()
 
   list(settings = settings, recommendation = recommendation)
 }
 
 read_recent_worn_top_ids <- function(
   connection,
-  config = clothes_app_config,
-  maximum_cooldown = config$recommendation_cooldown
+  config = clothes_app_config
 ) {
   DBI::dbGetQuery(
     connection,
@@ -66,7 +52,7 @@ read_recent_worn_top_ids <- function(
       db_table_name(connection, "recommendations", config),
       db_table_name(connection, "outfits", config)
     ),
-    params = list(as.integer(maximum_cooldown))
+    params = list(config$recommendation_cooldown)
   )$top_item_id
 }
 
@@ -78,10 +64,9 @@ read_wear_history <- function(
     connection,
     sprintf(
       paste(
-        "SELECT recommendation_id, selection_cycle_id, outfit_id,",
-        "catalog_publication_id, weather_mode, effective_cooldown,",
-        "recommended_at, worn_on, top_item_name, top_img_url,",
-        "bottom_item_name, bottom_img_url, shoes_item_name, shoes_img_url",
+        "SELECT recommendation_id, weather_mode, worn_on,",
+        "top_item_name, top_img_url, bottom_item_name, bottom_img_url,",
+        "shoes_item_name, shoes_img_url",
         "FROM %s",
         "ORDER BY worn_on DESC, recommendation_id DESC"
       ),
@@ -89,73 +74,6 @@ read_wear_history <- function(
     )
   ) |>
     tibble::as_tibble()
-}
-
-same_active_recommendation <- function(current_id, starting_id) {
-  current_missing <- length(current_id) == 0L || is.na(current_id)
-  starting_missing <- length(starting_id) == 0L || is.na(starting_id)
-
-  if (current_missing || starting_missing) {
-    return(current_missing && starting_missing)
-  }
-
-  identical(as.character(current_id), as.character(starting_id))
-}
-
-validate_starting_state_version <- function(starting_state_version) {
-  if (
-    length(starting_state_version) != 1L
-    || is.na(starting_state_version)
-    || starting_state_version < 0
-    || starting_state_version != as.integer(starting_state_version)
-  ) {
-    stop("Starting state version must be one nonnegative integer.", call. = FALSE)
-  }
-
-  as.integer(starting_state_version)
-}
-
-validate_starting_active_recommendation_id <- function(
-  starting_active_recommendation_id
-) {
-  if (
-    length(starting_active_recommendation_id) != 1L
-    || is.na(starting_active_recommendation_id)
-    || !nzchar(trimws(starting_active_recommendation_id))
-  ) {
-    stop(
-      "Starting active recommendation ID must be one non-empty value.",
-      call. = FALSE
-    )
-  }
-
-  as.character(starting_active_recommendation_id)
-}
-
-current_display_date <- function(
-  now = Sys.time(),
-  config = clothes_app_config
-) {
-  as.Date(now, tz = config$display_timezone)
-}
-
-validate_worn_on <- function(
-  worn_on,
-  today = current_display_date()
-) {
-  if (
-    length(worn_on) != 1L
-    || !inherits(worn_on, "Date")
-    || is.na(worn_on)
-  ) {
-    stop("Wear date must be one valid Date.", call. = FALSE)
-  }
-
-  if (worn_on > today) {
-    stop("Wear date cannot be in the future.", call. = FALSE)
-  }
-
-  worn_on
 }
 
 read_cycle_shown_outfit_ids <- function(
@@ -166,26 +84,137 @@ read_cycle_shown_outfit_ids <- function(
   DBI::dbGetQuery(
     connection,
     sprintf(
-      paste(
-        "SELECT outfit_id FROM %s",
-        "WHERE selection_cycle_id = ?",
-        "ORDER BY created_at, recommendation_id"
-      ),
+      "SELECT outfit_id FROM %s WHERE selection_cycle_id = ?",
       db_table_name(connection, "recommendations", config)
     ),
     params = list(selection_cycle_id)
   )$outfit_id
 }
 
+current_display_date <- function(
+  now = Sys.time(),
+  config = clothes_app_config
+) {
+  as.Date(now, tz = config$display_timezone)
+}
+
+validate_worn_on <- function(worn_on, today = current_display_date()) {
+  if (length(worn_on) != 1L || !inherits(worn_on, "Date") || is.na(worn_on)) {
+    stop("Wear date must be one valid Date.", call. = FALSE)
+  }
+
+  if (worn_on > today) {
+    stop("Wear date cannot be in the future.", call. = FALSE)
+  }
+
+  worn_on
+}
+
+# Runs one state transition in a transaction. The caller supplies the state
+# version and active recommendation it last saw; if either has changed, the
+# transition is skipped and the current state is returned as stale. Otherwise
+# `apply_change(state)` performs the writes and returns whether it changed
+# anything.
+transition_recommendation_state <- function(
+  connection,
+  starting_state_version,
+  starting_active_recommendation_id,
+  apply_change,
+  config = clothes_app_config
+) {
+  starting_active_recommendation_id <- as.character(
+    starting_active_recommendation_id %||% NA_character_
+  )
+
+  result <- DBI::dbWithTransaction(connection, {
+    state <- read_recommendation_state(connection, config)
+    stale <- !(
+      state$settings$state_version[[1]] == starting_state_version
+      && identical(
+        as.character(state$settings$active_recommendation_id[[1]]),
+        starting_active_recommendation_id
+      )
+    )
+    changed <- !stale && apply_change(state)
+
+    list(
+      state = if (changed) read_recommendation_state(connection, config) else state,
+      changed = changed,
+      stale = stale
+    )
+  })
+
+  invisible(result)
+}
+
+update_app_settings <- function(
+  connection,
+  state,
+  assignments,
+  parameters = list(),
+  config = clothes_app_config
+) {
+  updated <- DBI::dbExecute(
+    connection,
+    sprintf(
+      paste(
+        "UPDATE %s",
+        "SET %s, state_version = state_version + 1,",
+        "updated_at = current_timestamp",
+        "WHERE settings_id = ? AND state_version = ?",
+        "AND active_recommendation_id IS NOT DISTINCT FROM ?"
+      ),
+      db_table_name(connection, "app_settings", config),
+      assignments
+    ),
+    params = c(
+      parameters,
+      list(
+        config$settings_id,
+        state$settings$state_version[[1]],
+        state$settings$active_recommendation_id[[1]]
+      )
+    )
+  )
+
+  if (updated != 1L) {
+    stop("Application state changed during the update.", call. = FALSE)
+  }
+}
+
+resolve_active_recommendation <- function(
+  connection,
+  recommendation_id,
+  status,
+  worn_on = as.Date(NA),
+  config = clothes_app_config
+) {
+  updated <- DBI::dbExecute(
+    connection,
+    sprintf(
+      paste(
+        "UPDATE %s SET status = ?, worn_on = ?",
+        "WHERE recommendation_id = ? AND status = 'active'"
+      ),
+      db_table_name(connection, "recommendations", config)
+    ),
+    params = list(status, worn_on, recommendation_id)
+  )
+
+  if (updated != 1L) {
+    stop("The active recommendation changed during the update.", call. = FALSE)
+  }
+}
+
 insert_active_recommendation <- function(
   connection,
   selection,
-  recommendation_id,
   selection_cycle_id,
   weather_mode,
   config = clothes_app_config
 ) {
   outfit <- selection$outfit
+  recommendation_id <- db_new_uuid(connection)
 
   DBI::dbExecute(
     connection,
@@ -215,6 +244,8 @@ insert_active_recommendation <- function(
       outfit$shoes_img_url[[1]]
     )
   )
+
+  recommendation_id
 }
 
 choose_active_recommendation <- function(
@@ -224,87 +255,41 @@ choose_active_recommendation <- function(
   choose_index = sample.int,
   config = clothes_app_config
 ) {
-  starting_state_version <- validate_starting_state_version(
-    starting_state_version
-  )
+  transition_recommendation_state(
+    connection,
+    starting_state_version,
+    starting_active_recommendation_id,
+    function(state) {
+      # An existing active recommendation is revealed rather than replaced.
+      if (nrow(state$recommendation) > 0L) {
+        return(FALSE)
+      }
 
-  result <- DBI::dbWithTransaction(connection, {
-    state <- read_recommendation_state(connection, config)
-    current_active_id <- state$settings$active_recommendation_id[[1]]
-    current_version <- state$settings$state_version[[1]]
-    state_matches <- (
-      current_version == starting_state_version
-      && same_active_recommendation(
-        current_active_id,
-        starting_active_recommendation_id
-      )
-    )
-
-    if (!state_matches || !is.na(current_active_id)) {
-      list(state = state, created = FALSE, stale = !state_matches)
-    } else {
       weather_mode <- state$settings$weather_mode[[1]]
-      eligible_outfits <- read_eligible_catalog_outfits(
-        connection,
-        weather_mode,
-        config
-      )
-      worn_top_ids <- read_recent_worn_top_ids(connection, config = config)
       selection <- select_recommended_outfit(
-        eligible_outfits,
-        worn_top_ids = worn_top_ids,
+        read_eligible_catalog_outfits(connection, weather_mode, config),
+        worn_top_ids = read_recent_worn_top_ids(connection, config),
         choose_index = choose_index,
         maximum_cooldown = config$recommendation_cooldown
       )
-      recommendation_id <- db_new_uuid(connection)
-      selection_cycle_id <- db_new_uuid(connection)
-
-      insert_active_recommendation(
+      recommendation_id <- insert_active_recommendation(
         connection,
         selection,
-        recommendation_id,
-        selection_cycle_id,
+        db_new_uuid(connection),
         weather_mode,
         config
       )
-
-      updated_rows <- DBI::dbExecute(
+      update_app_settings(
         connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET active_recommendation_id = ?,",
-            "state_version = state_version + 1,",
-            "updated_at = current_timestamp",
-            "WHERE settings_id = ?",
-            "AND active_recommendation_id IS NULL",
-            "AND state_version = ?"
-          ),
-          db_table_name(connection, "app_settings", config)
-        ),
-        params = list(
-          recommendation_id,
-          config$settings_id,
-          as.integer(starting_state_version)
-        )
+        state,
+        "active_recommendation_id = ?",
+        list(recommendation_id),
+        config
       )
-
-      if (updated_rows != 1L) {
-        stop(
-          "Application state changed while choosing a recommendation.",
-          call. = FALSE
-        )
-      }
-
-      list(
-        state = read_recommendation_state(connection, config),
-        created = TRUE,
-        stale = FALSE
-      )
-    }
-  })
-
-  invisible(result)
+      TRUE
+    },
+    config
+  )
 }
 
 reroll_active_recommendation <- function(
@@ -314,120 +299,53 @@ reroll_active_recommendation <- function(
   choose_index = sample.int,
   config = clothes_app_config
 ) {
-  starting_state_version <- validate_starting_state_version(
-    starting_state_version
-  )
-  starting_active_recommendation_id <-
-    validate_starting_active_recommendation_id(
-      starting_active_recommendation_id
-    )
+  transition_recommendation_state(
+    connection,
+    starting_state_version,
+    starting_active_recommendation_id,
+    function(state) {
+      current <- state$recommendation
+      if (nrow(current) == 0L) {
+        stop("There is no active recommendation to reroll.", call. = FALSE)
+      }
 
-  result <- DBI::dbWithTransaction(connection, {
-    state <- read_recommendation_state(connection, config)
-    current_active_id <- state$settings$active_recommendation_id[[1]]
-    current_version <- state$settings$state_version[[1]]
-    state_matches <- (
-      current_version == starting_state_version
-      && same_active_recommendation(
-        current_active_id,
-        starting_active_recommendation_id
-      )
-    )
-
-    if (!state_matches) {
-      list(state = state, created = FALSE, stale = TRUE)
-    } else if (is.na(current_active_id)) {
-      stop("There is no active recommendation to reroll.", call. = FALSE)
-    } else {
-      current_recommendation <- state$recommendation
       weather_mode <- state$settings$weather_mode[[1]]
-      eligible_outfits <- read_eligible_catalog_outfits(
-        connection,
-        weather_mode,
-        config
-      )
-      worn_top_ids <- read_recent_worn_top_ids(connection, config = config)
-      shown_outfit_ids <- read_cycle_shown_outfit_ids(
-        connection,
-        current_recommendation$selection_cycle_id[[1]],
-        config
-      )
+      cycle_id <- current$selection_cycle_id[[1]]
       selection <- select_recommended_outfit(
-        eligible_outfits,
-        worn_top_ids = worn_top_ids,
-        shown_outfit_ids = shown_outfit_ids,
-        effective_cooldown = current_recommendation$effective_cooldown[[1]],
+        read_eligible_catalog_outfits(connection, weather_mode, config),
+        worn_top_ids = read_recent_worn_top_ids(connection, config),
+        shown_outfit_ids = read_cycle_shown_outfit_ids(
+          connection,
+          cycle_id,
+          config
+        ),
+        effective_cooldown = current$effective_cooldown[[1]],
         choose_index = choose_index
       )
-      replacement_id <- db_new_uuid(connection)
-
-      insert_active_recommendation(
+      replacement_id <- insert_active_recommendation(
         connection,
         selection,
-        replacement_id,
-        current_recommendation$selection_cycle_id[[1]],
+        cycle_id,
         weather_mode,
         config
       )
-
-      updated_settings <- DBI::dbExecute(
+      update_app_settings(
         connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET active_recommendation_id = ?,",
-            "state_version = state_version + 1,",
-            "updated_at = current_timestamp",
-            "WHERE settings_id = ?",
-            "AND active_recommendation_id = ?",
-            "AND state_version = ?"
-          ),
-          db_table_name(connection, "app_settings", config)
-        ),
-        params = list(
-          replacement_id,
-          config$settings_id,
-          starting_active_recommendation_id,
-          starting_state_version
-        )
+        state,
+        "active_recommendation_id = ?",
+        list(replacement_id),
+        config
       )
-
-      if (updated_settings != 1L) {
-        stop(
-          "Application state changed while rerolling the recommendation.",
-          call. = FALSE
-        )
-      }
-
-      updated_recommendation <- DBI::dbExecute(
+      resolve_active_recommendation(
         connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET status = 'rerolled'",
-            "WHERE recommendation_id = ? AND status = 'active'"
-          ),
-          db_table_name(connection, "recommendations", config)
-        ),
-        params = list(starting_active_recommendation_id)
+        current$recommendation_id[[1]],
+        "rerolled",
+        config = config
       )
-
-      if (updated_recommendation != 1L) {
-        stop(
-          "The active recommendation changed while it was being rerolled.",
-          call. = FALSE
-        )
-      }
-
-      list(
-        state = read_recommendation_state(connection, config),
-        created = TRUE,
-        stale = FALSE
-      )
-    }
-  })
-
-  invisible(result)
+      TRUE
+    },
+    config
+  )
 }
 
 confirm_worn_recommendation <- function(
@@ -437,92 +355,34 @@ confirm_worn_recommendation <- function(
   worn_on,
   config = clothes_app_config
 ) {
-  starting_state_version <- validate_starting_state_version(
-    starting_state_version
-  )
-  starting_active_recommendation_id <-
-    validate_starting_active_recommendation_id(
-      starting_active_recommendation_id
-    )
-  worn_on <- validate_worn_on(
-    worn_on,
-    today = current_display_date(config = config)
-  )
+  worn_on <- validate_worn_on(worn_on, current_display_date(config = config))
 
-  result <- DBI::dbWithTransaction(connection, {
-    state <- read_recommendation_state(connection, config)
-    current_active_id <- state$settings$active_recommendation_id[[1]]
-    current_version <- state$settings$state_version[[1]]
-    state_matches <- (
-      current_version == starting_state_version
-      && same_active_recommendation(
-        current_active_id,
-        starting_active_recommendation_id
-      )
-    )
-
-    if (!state_matches) {
-      list(state = state, completed = FALSE, stale = TRUE)
-    } else if (is.na(current_active_id)) {
-      stop("There is no active recommendation to confirm.", call. = FALSE)
-    } else {
-      updated_settings <- DBI::dbExecute(
-        connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET active_recommendation_id = NULL,",
-            "state_version = state_version + 1,",
-            "updated_at = current_timestamp",
-            "WHERE settings_id = ?",
-            "AND active_recommendation_id = ?",
-            "AND state_version = ?"
-          ),
-          db_table_name(connection, "app_settings", config)
-        ),
-        params = list(
-          config$settings_id,
-          starting_active_recommendation_id,
-          starting_state_version
-        )
-      )
-
-      if (updated_settings != 1L) {
-        stop(
-          "Application state changed while confirming the recommendation.",
-          call. = FALSE
-        )
+  transition_recommendation_state(
+    connection,
+    starting_state_version,
+    starting_active_recommendation_id,
+    function(state) {
+      if (nrow(state$recommendation) == 0L) {
+        stop("There is no active recommendation to confirm.", call. = FALSE)
       }
 
-      updated_recommendation <- DBI::dbExecute(
+      update_app_settings(
         connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET status = 'worn', worn_on = ?",
-            "WHERE recommendation_id = ? AND status = 'active'"
-          ),
-          db_table_name(connection, "recommendations", config)
-        ),
-        params = list(worn_on, starting_active_recommendation_id)
+        state,
+        "active_recommendation_id = NULL",
+        config = config
       )
-
-      if (updated_recommendation != 1L) {
-        stop(
-          "The active recommendation changed while it was being confirmed.",
-          call. = FALSE
-        )
-      }
-
-      list(
-        state = read_recommendation_state(connection, config),
-        completed = TRUE,
-        stale = FALSE
+      resolve_active_recommendation(
+        connection,
+        state$recommendation$recommendation_id[[1]],
+        "worn",
+        worn_on,
+        config
       )
-    }
-  })
-
-  invisible(result)
+      TRUE
+    },
+    config
+  )
 }
 
 change_weather_mode <- function(
@@ -533,101 +393,35 @@ change_weather_mode <- function(
   config = clothes_app_config
 ) {
   validate_weather_mode(weather_mode, config)
-  starting_state_version <- validate_starting_state_version(
-    starting_state_version
-  )
 
-  result <- DBI::dbWithTransaction(connection, {
-    state <- read_recommendation_state(connection, config)
-    current_active_id <- state$settings$active_recommendation_id[[1]]
-    current_version <- state$settings$state_version[[1]]
-    current_weather_mode <- state$settings$weather_mode[[1]]
-    state_matches <- (
-      current_version == starting_state_version
-      && same_active_recommendation(
-        current_active_id,
-        starting_active_recommendation_id
-      )
-    )
-
-    if (!state_matches) {
-      list(state = state, changed = FALSE, stale = TRUE)
-    } else if (identical(current_weather_mode, weather_mode)) {
-      list(state = state, changed = FALSE, stale = FALSE)
-    } else {
-      active_guard <- if (is.na(current_active_id)) {
-        "AND active_recommendation_id IS NULL"
-      } else {
-        "AND active_recommendation_id = ?"
-      }
-      update_parameters <- if (is.na(current_active_id)) {
-        list(
-          weather_mode,
-          config$settings_id,
-          starting_state_version
-        )
-      } else {
-        list(
-          weather_mode,
-          config$settings_id,
-          current_active_id,
-          starting_state_version
-        )
+  transition_recommendation_state(
+    connection,
+    starting_state_version,
+    starting_active_recommendation_id,
+    function(state) {
+      if (identical(state$settings$weather_mode[[1]], weather_mode)) {
+        return(FALSE)
       }
 
-      updated_settings <- DBI::dbExecute(
+      update_app_settings(
         connection,
-        sprintf(
-          paste(
-            "UPDATE %s",
-            "SET weather_mode = ?, active_recommendation_id = NULL,",
-            "state_version = state_version + 1,",
-            "updated_at = current_timestamp",
-            "WHERE settings_id = ?",
-            active_guard,
-            "AND state_version = ?"
-          ),
-          db_table_name(connection, "app_settings", config)
-        ),
-        params = update_parameters
+        state,
+        "weather_mode = ?, active_recommendation_id = NULL",
+        list(weather_mode),
+        config
       )
 
-      if (updated_settings != 1L) {
-        stop(
-          "Application state changed while updating the weather mode.",
-          call. = FALSE
-        )
-      }
-
-      if (!is.na(current_active_id)) {
-        updated_recommendation <- DBI::dbExecute(
+      if (nrow(state$recommendation) > 0L) {
+        resolve_active_recommendation(
           connection,
-          sprintf(
-            paste(
-              "UPDATE %s",
-              "SET status = 'season_invalidated'",
-              "WHERE recommendation_id = ? AND status = 'active'"
-            ),
-            db_table_name(connection, "recommendations", config)
-          ),
-          params = list(current_active_id)
+          state$recommendation$recommendation_id[[1]],
+          "season_invalidated",
+          config = config
         )
-
-        if (updated_recommendation != 1L) {
-          stop(
-            "The active recommendation changed during the weather update.",
-            call. = FALSE
-          )
-        }
       }
 
-      list(
-        state = read_recommendation_state(connection, config),
-        changed = TRUE,
-        stale = FALSE
-      )
-    }
-  })
-
-  invisible(result)
+      TRUE
+    },
+    config
+  )
 }

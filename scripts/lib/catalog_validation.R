@@ -26,6 +26,10 @@ new_catalog_issue <- function(
   )
 }
 
+no_catalog_issues <- function() {
+  new_catalog_issue(character(), integer(), character(), character(), character())
+}
+
 catalog_column_issues <- function(catalog) {
   required_columns <- catalog_source_columns()
   missing_columns <- setdiff(required_columns, names(catalog))
@@ -66,13 +70,7 @@ catalog_row_issues <- function(
   invalid_rows <- which(invalid)
 
   if (length(invalid_rows) == 0L) {
-    return(new_catalog_issue(
-      character(),
-      integer(),
-      character(),
-      character(),
-      character()
-    ))
+    return(no_catalog_issues())
   }
 
   new_catalog_issue(

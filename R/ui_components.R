@@ -61,9 +61,11 @@ empty_decision_panel <- function(weather_mode, busy = FALSE) {
     class = "decision-panel decision-panel--empty",
     shiny::h2("Ready when you are"),
     shiny::p(
-      "Choose one compatible ",
-      weather_mode,
-      "-weather outfit from your current wardrobe."
+      paste0(
+        "Choose one compatible ",
+        weather_mode,
+        "-weather outfit from your current wardrobe."
+      )
     ),
     shiny::actionButton(
       "choose_outfit",
