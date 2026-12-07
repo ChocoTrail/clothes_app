@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS recommendations (
   CONSTRAINT recommendations_weather_valid
     CHECK (weather_mode IN ('warm', 'cold')),
   CONSTRAINT recommendations_cooldown_valid
-    CHECK (effective_cooldown BETWEEN 0 AND 5),
+    CHECK (effective_cooldown >= 0),
   CONSTRAINT recommendations_status_valid
     CHECK (
       status IN ('active', 'rerolled', 'worn', 'season_invalidated')

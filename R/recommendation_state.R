@@ -48,8 +48,8 @@ read_recommendation_state <- function(
 
 read_recent_worn_top_ids <- function(
   connection,
-  maximum_cooldown = 5L,
-  config = clothes_app_config
+  config = clothes_app_config,
+  maximum_cooldown = config$recommendation_cooldown
 ) {
   DBI::dbGetQuery(
     connection,
@@ -253,7 +253,8 @@ choose_active_recommendation <- function(
       selection <- select_recommended_outfit(
         eligible_outfits,
         worn_top_ids = worn_top_ids,
-        choose_index = choose_index
+        choose_index = choose_index,
+        maximum_cooldown = config$recommendation_cooldown
       )
       recommendation_id <- db_new_uuid(connection)
       selection_cycle_id <- db_new_uuid(connection)

@@ -12,7 +12,7 @@ outfits_at_cooldown <- function(
 resolve_effective_cooldown <- function(
   eligible_outfits,
   worn_top_ids,
-  maximum_cooldown = 5L
+  maximum_cooldown = clothes_app_config$recommendation_cooldown
 ) {
   if (nrow(eligible_outfits) == 0L) {
     stop(
@@ -41,9 +41,9 @@ validate_effective_cooldown <- function(effective_cooldown) {
     length(effective_cooldown) != 1L
     || is.na(effective_cooldown)
     || effective_cooldown != as.integer(effective_cooldown)
-    || !effective_cooldown %in% 0:5
+    || effective_cooldown < 0L
   ) {
-    stop("Effective cooldown must be one whole number from 0 to 5.", call. = FALSE)
+    stop("Effective cooldown must be one nonnegative whole number.", call. = FALSE)
   }
 
   as.integer(effective_cooldown)
@@ -70,12 +70,14 @@ select_recommended_outfit <- function(
   worn_top_ids = character(),
   shown_outfit_ids = character(),
   effective_cooldown = NULL,
-  choose_index = sample.int
+  choose_index = sample.int,
+  maximum_cooldown = clothes_app_config$recommendation_cooldown
 ) {
   if (is.null(effective_cooldown)) {
     effective_cooldown <- resolve_effective_cooldown(
       eligible_outfits,
-      worn_top_ids
+      worn_top_ids,
+      maximum_cooldown
     )
   } else {
     effective_cooldown <- validate_effective_cooldown(effective_cooldown)

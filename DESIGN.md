@@ -140,6 +140,7 @@ The initial rules are:
 - A black top cannot be worn with a dark-blue bottom, regardless of shoes.
 - A silver or gray top cannot be worn with a khaki or gray bottom, regardless of shoes.
 - Gray shoes cannot be worn with a khaki bottom, regardless of top.
+- A purple top cannot be worn with a French roast bottom, regardless of shoes.
 
 These rules live in the R catalog-publishing logic rather than the Google Sheet or running Shiny app. Future rules will be added there and tested before the catalog is republished.
 
@@ -177,9 +178,12 @@ stateDiagram-v2
 The algorithm will remain simple and explainable:
 
 1. Begin with compatible outfits whose three items are active and eligible for the selected weather mode.
-2. Exclude tops found in the last five confirmed worn outfits, ordered by the
+2. Exclude tops found in the last six confirmed worn outfits, ordered by the
    dates they were actually worn rather than the dates they were entered.
-3. If no candidate remains, reduce the cooldown to four, then three, two, one, and zero until candidates exist.
+   Every worn outfit counts, regardless of the weather mode it was worn in.
+   The cooldown length is the `recommendation_cooldown` constant in
+   `R/config.R`.
+3. If no candidate remains, reduce the cooldown one step at a time, down to zero, until candidates exist.
 4. Randomly select one eligible top, giving each eligible top an equal chance.
 5. Randomly select one eligible bottom-and-shoes combination for that top.
 6. During a reroll cycle, exclude exact combinations already shown while any unseen eligible combination remains available anywhere in the cycle.
@@ -394,7 +398,7 @@ Tests will verify:
 - The Google Sheet contract and stable-ID rules.
 - Both initial compatibility exclusions and unaffected combinations.
 - Active and weather filtering.
-- Five-wear cooldown and progressive fallback.
+- Six-wear cooldown and progressive fallback.
 - Top-first random selection.
 - Reroll exclusions and lack of recency effects.
 - The single-active invariant, conflicting requests, and safe retries.

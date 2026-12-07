@@ -8,6 +8,7 @@ clothes_app_config <- list(
   settings_id = "singleton",
   database_targets = c("local", "motherduck"),
   weather_modes = c("warm", "cold"),
+  recommendation_cooldown = 6L,
   recommendation_statuses = c(
     "active",
     "rerolled",
@@ -39,6 +40,18 @@ validate_config <- function(config = clothes_app_config) {
 
   if (!identical(config$database_targets, c("local", "motherduck"))) {
     stop("Database targets must be local and motherduck.", call. = FALSE)
+  }
+
+  if (
+    length(config$recommendation_cooldown) != 1L
+    || !is.integer(config$recommendation_cooldown)
+    || is.na(config$recommendation_cooldown)
+    || config$recommendation_cooldown < 0L
+  ) {
+    stop(
+      "Recommendation cooldown must be one nonnegative integer.",
+      call. = FALSE
+    )
   }
 
   if (

@@ -148,6 +148,44 @@ database_column_names <- function(
   )$column_name
 }
 
+recommendation_column_order <- function() {
+  c(
+    "recommendation_id",
+    "selection_cycle_id",
+    "outfit_id",
+    "catalog_publication_id",
+    "weather_mode",
+    "effective_cooldown",
+    "status",
+    "created_at",
+    "worn_on",
+    "top_item_name",
+    "top_img_url",
+    "bottom_item_name",
+    "bottom_img_url",
+    "shoes_item_name",
+    "shoes_img_url"
+  )
+}
+
+recommendation_check_expressions <- function(
+  connection,
+  config = clothes_app_config
+) {
+  DBI::dbGetQuery(
+    connection,
+    paste(
+      "SELECT expression",
+      "FROM duckdb_constraints()",
+      "WHERE database_name = current_database()",
+      "AND schema_name = ?",
+      "AND table_name = 'recommendations'",
+      "AND constraint_type = 'CHECK'"
+    ),
+    params = list(config$database_schema)
+  )$expression
+}
+
 migrate_recommendation_worn_date <- function(
   connection,
   schema_sql,
@@ -196,23 +234,7 @@ migrate_recommendation_worn_date <- function(
 
   legacy_rows$resolved_at <- NULL
   legacy_rows$worn_on <- worn_on
-  legacy_rows <- legacy_rows[c(
-    "recommendation_id",
-    "selection_cycle_id",
-    "outfit_id",
-    "catalog_publication_id",
-    "weather_mode",
-    "effective_cooldown",
-    "status",
-    "created_at",
-    "worn_on",
-    "top_item_name",
-    "top_img_url",
-    "bottom_item_name",
-    "bottom_img_url",
-    "shoes_item_name",
-    "shoes_img_url"
-  )]
+  legacy_rows <- legacy_rows[recommendation_column_order()]
 
   DBI::dbWithTransaction(connection, {
     DBI::dbExecute(
@@ -266,6 +288,84 @@ migrate_recommendation_worn_date <- function(
   invisible(TRUE)
 }
 
+migrate_recommendation_cooldown_limit <- function(
+  connection,
+  schema_sql,
+  config = clothes_app_config
+) {
+  has_capped_cooldown <- any(stringr::str_detect(
+    recommendation_check_expressions(connection, config),
+    stringr::fixed("effective_cooldown BETWEEN")
+  ))
+
+  if (!has_capped_cooldown) {
+    return(invisible(FALSE))
+  }
+
+  recommendations <- db_table_name(connection, "recommendations", config)
+  settings <- db_table_name(connection, "app_settings", config)
+  history <- db_table_name(connection, "wear_history", config)
+  legacy_recommendations <- db_table_name(
+    connection,
+    "recommendations_cooldown_legacy",
+    config
+  )
+  columns <- paste(recommendation_column_order(), collapse = ", ")
+
+  DBI::dbWithTransaction(connection, {
+    DBI::dbExecute(
+      connection,
+      paste(
+        "CREATE TEMP TABLE app_settings_cooldown_migration AS",
+        sprintf("SELECT * FROM %s", settings)
+      )
+    )
+    DBI::dbExecute(connection, sprintf("DROP VIEW %s", history))
+    DBI::dbExecute(connection, sprintf("DROP TABLE %s", settings))
+    DBI::dbExecute(
+      connection,
+      sprintf(
+        "ALTER TABLE %s RENAME TO recommendations_cooldown_legacy",
+        recommendations
+      )
+    )
+
+    DBI::dbExecute(connection, schema_sql)
+    DBI::dbExecute(
+      connection,
+      sprintf(
+        "INSERT INTO %s (%s) SELECT %s FROM %s",
+        recommendations,
+        columns,
+        columns,
+        legacy_recommendations
+      )
+    )
+    DBI::dbExecute(connection, sprintf("DELETE FROM %s", settings))
+    DBI::dbExecute(
+      connection,
+      sprintf(
+        paste(
+          "INSERT INTO %s",
+          "(settings_id, weather_mode, active_recommendation_id,",
+          "state_version, updated_at)",
+          "SELECT settings_id, weather_mode, active_recommendation_id,",
+          "state_version, updated_at",
+          "FROM app_settings_cooldown_migration"
+        ),
+        settings
+      )
+    )
+    DBI::dbExecute(connection, sprintf("DROP TABLE %s", legacy_recommendations))
+    DBI::dbExecute(
+      connection,
+      "DROP TABLE app_settings_cooldown_migration"
+    )
+  })
+
+  invisible(TRUE)
+}
+
 initialize_database_schema <- function(
   connection,
   schema_path = file.path("db", "schema.sql"),
@@ -273,6 +373,11 @@ initialize_database_schema <- function(
 ) {
   schema_sql <- read_schema_sql(schema_path)
   migrate_recommendation_worn_date(
+    connection,
+    schema_sql,
+    config
+  )
+  migrate_recommendation_cooldown_limit(
     connection,
     schema_sql,
     config
@@ -310,9 +415,15 @@ database_contract_summary <- function(
     config
   )
 
+  cooldown_checks <- stringr::str_subset(
+    recommendation_check_expressions(connection, config),
+    stringr::fixed("effective_cooldown")
+  )
+
   list(
     objects = objects,
     settings = settings,
-    recommendation_columns = recommendation_columns
+    recommendation_columns = recommendation_columns,
+    cooldown_checks = cooldown_checks
   )
 }

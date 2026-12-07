@@ -73,6 +73,43 @@ test_that("silver and gray tops are excluded with khaki and gray bottoms", {
   ))
 })
 
+test_that("purple tops are excluded with frenchroast bottoms", {
+  catalog <- compatibility_catalog_fixture() |>
+    dplyr::bind_rows(
+      tibble::tribble(
+        ~item_id, ~item_name, ~category, ~color, ~season, ~img_url, ~active,
+        "top_purple", "Purple Top", "top", "purple", "all", "https://example.com/top-purple.png", TRUE,
+        "bottom_frenchroast", "French Roast Bottom", "bottom", "frenchroast", "all", "https://example.com/bottom-frenchroast.png", TRUE
+      )
+    )
+
+  outfits <- generate_outfits(catalog)
+  excluded <- outfits |>
+    dplyr::filter(
+      top_item_id == "top_purple",
+      bottom_item_id == "bottom_frenchroast"
+    )
+  other_tops_with_frenchroast <- outfits |>
+    dplyr::filter(
+      top_item_id != "top_purple",
+      bottom_item_id == "bottom_frenchroast"
+    )
+  purple_with_other_bottoms <- outfits |>
+    dplyr::filter(
+      top_item_id == "top_purple",
+      bottom_item_id == "bottom_darkblue"
+    )
+
+  expect_equal(nrow(excluded), 2L)
+  expect_true(all(!excluded$is_compatible))
+  expect_true(all(
+    excluded$exclusion_reason ==
+      compatibility_reasons$purple_top_frenchroast_bottom
+  ))
+  expect_true(all(other_tops_with_frenchroast$is_compatible))
+  expect_true(all(purple_with_other_bottoms$is_compatible))
+})
+
 test_that("unaffected combinations remain compatible", {
   outfits <- generate_outfits(compatibility_catalog_fixture())
   unaffected <- outfits |>

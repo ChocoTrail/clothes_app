@@ -16,7 +16,7 @@ test_that("choosing saves one active recommendation and snapshots its display", 
   expect_equal(result$state$recommendation$top_item_name, "Top One")
   expect_equal(result$state$recommendation$bottom_item_name, "Bottom One")
   expect_equal(result$state$recommendation$shoes_item_name, "Shoes One")
-  expect_equal(result$state$recommendation$effective_cooldown, 5L)
+  expect_equal(result$state$recommendation$effective_cooldown, 6L)
   expect_equal(result$state$settings$state_version, 1)
   expect_equal(
     result$state$settings$active_recommendation_id,
@@ -145,7 +145,7 @@ test_that("reroll resolves the active row and saves an unseen replacement", {
   expect_false(rerolled$state$recommendation$outfit_id == first_outfit_id)
   expect_setequal(rows$status, c("active", "rerolled"))
   expect_equal(length(unique(rows$selection_cycle_id)), 1L)
-  expect_equal(unique(rows$effective_cooldown), 5L)
+  expect_equal(unique(rows$effective_cooldown), 6L)
   expect_true(all(is.na(rows$worn_on)))
 })
 
@@ -448,7 +448,7 @@ test_that("only a worn top affects the next selection cooldown", {
   )$top_item_id
 
   expect_equal(read_recent_worn_top_ids(connection), first_top_id)
-  expect_equal(second$state$recommendation$effective_cooldown, 5L)
+  expect_equal(second$state$recommendation$effective_cooldown, 6L)
   expect_false(second_top_id == first_top_id)
 })
 

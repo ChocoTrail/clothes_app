@@ -44,6 +44,24 @@ test_that("application database target defaults locally and validates overrides"
   expect_error(app_database_target(), "must be local or motherduck")
 })
 
+test_that("configuration requires one nonnegative integer cooldown", {
+  expect_silent(validate_config(clothes_app_config))
+
+  invalid_cooldowns <- list(-1L, 6, NA_integer_, c(5L, 6L))
+
+  purrr::walk(
+    invalid_cooldowns,
+    function(cooldown) {
+      config <- clothes_app_config
+      config$recommendation_cooldown <- cooldown
+      expect_error(
+        validate_config(config),
+        "Recommendation cooldown must be one nonnegative integer."
+      )
+    }
+  )
+})
+
 test_that("application connector opens the configured local database", {
   database_path <- tempfile(fileext = ".duckdb")
   on.exit(unlink(database_path), add = TRUE)
@@ -268,6 +286,133 @@ test_that("schema migration preserves history as Pacific wear dates", {
   expect_equal(settings$state_version, 4)
   expect_equal(active$status, "active")
   expect_true(is.na(active$worn_on))
+})
+
+test_that("fresh schemas allow any nonnegative cooldown", {
+  connection <- new_test_database()
+  on.exit(db_disconnect(connection), add = TRUE)
+  seed_test_catalog(connection)
+
+  insert_cooldown <- function(recommendation_id, cooldown) {
+    DBI::dbExecute(
+      connection,
+      paste(
+        "INSERT INTO clothes_app.recommendations",
+        "(recommendation_id, selection_cycle_id, outfit_id,",
+        "catalog_publication_id, weather_mode, effective_cooldown, status,",
+        "worn_on, top_item_name, top_img_url, bottom_item_name,",
+        "bottom_img_url, shoes_item_name, shoes_img_url)",
+        "VALUES (?, 'cycle-one', 'top_one--bottom_one--shoes_one',",
+        "'publication-one', 'warm', ?, 'rerolled', NULL,",
+        "'Top One', 'https://example.com/top.png',",
+        "'Bottom One', 'https://example.com/bottom.png',",
+        "'Shoes One', 'https://example.com/shoes.png')"
+      ),
+      params = list(recommendation_id, cooldown)
+    )
+  }
+
+  expect_equal(insert_cooldown("cooldown-six", 6L), 1)
+  expect_equal(insert_cooldown("cooldown-twelve", 12L), 1)
+  expect_error(insert_cooldown("cooldown-negative", -1L), "CHECK constraint")
+  expect_equal(
+    database_contract_summary(connection)$cooldown_checks,
+    "(effective_cooldown >= 0)"
+  )
+})
+
+test_that("cooldown migration removes the old limit and preserves state", {
+  connection <- new_legacy_cooldown_test_database()
+  on.exit(db_disconnect(connection), add = TRUE)
+
+  schema_path <- file.path(project_root, "db", "schema.sql")
+  seed_test_catalog(connection)
+  DBI::dbExecute(
+    connection,
+    paste(
+      "INSERT INTO clothes_app.recommendations",
+      "(recommendation_id, selection_cycle_id, outfit_id,",
+      "catalog_publication_id, weather_mode, effective_cooldown, status,",
+      "created_at, worn_on, top_item_name, top_img_url,",
+      "bottom_item_name, bottom_img_url, shoes_item_name, shoes_img_url)",
+      "VALUES",
+      "('worn-before-migration', 'cycle-one',",
+      "'top_one--bottom_one--shoes_one', 'publication-one', 'warm', 5,",
+      "'worn', TIMESTAMPTZ '2026-08-03 15:00:00+00', DATE '2026-08-03',",
+      "'Top One', 'https://example.com/top.png',",
+      "'Bottom One', 'https://example.com/bottom.png',",
+      "'Shoes One', 'https://example.com/shoes.png'),",
+      "('active-before-migration', 'cycle-two',",
+      "'top_one--bottom_one--shoes_one', 'publication-one', 'cold', 3,",
+      "'active', TIMESTAMPTZ '2026-08-04 15:00:00+00', NULL,",
+      "'Top One', 'https://example.com/top.png',",
+      "'Bottom One', 'https://example.com/bottom.png',",
+      "'Shoes One', 'https://example.com/shoes.png')"
+    )
+  )
+  DBI::dbExecute(
+    connection,
+    paste(
+      "UPDATE clothes_app.app_settings",
+      "SET weather_mode = 'cold',",
+      "active_recommendation_id = 'active-before-migration',",
+      "state_version = 7"
+    )
+  )
+  read_recommendations <- function() {
+    DBI::dbGetQuery(
+      connection,
+      paste(
+        "SELECT * FROM clothes_app.recommendations",
+        "ORDER BY recommendation_id"
+      )
+    )
+  }
+  before <- read_recommendations()
+
+  expect_true(migrate_recommendation_cooldown_limit(
+    connection,
+    read_schema_sql(schema_path)
+  ))
+  initialize_database_schema(connection, schema_path)
+  expect_false(migrate_recommendation_cooldown_limit(
+    connection,
+    read_schema_sql(schema_path)
+  ))
+
+  settings <- DBI::dbGetQuery(
+    connection,
+    paste(
+      "SELECT weather_mode, active_recommendation_id, state_version",
+      "FROM clothes_app.app_settings"
+    )
+  )
+  history <- DBI::dbGetQuery(
+    connection,
+    "SELECT recommendation_id, worn_on FROM clothes_app.wear_history"
+  )
+
+  expect_equal(read_recommendations(), before)
+  expect_equal(settings$weather_mode, "cold")
+  expect_equal(settings$active_recommendation_id, "active-before-migration")
+  expect_equal(settings$state_version, 7)
+  expect_equal(history$recommendation_id, "worn-before-migration")
+  expect_equal(as.character(history$worn_on), "2026-08-03")
+  expect_equal(
+    database_contract_summary(connection)$cooldown_checks,
+    "(effective_cooldown >= 0)"
+  )
+  expect_equal(
+    DBI::dbExecute(
+      connection,
+      paste(
+        "UPDATE clothes_app.recommendations",
+        "SET effective_cooldown = 6",
+        "WHERE recommendation_id = 'active-before-migration'"
+      )
+    ),
+    1
+  )
 })
 
 test_that("settings persist across a clean disconnect and reconnect", {

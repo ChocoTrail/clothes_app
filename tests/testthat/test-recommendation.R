@@ -46,15 +46,43 @@ recommendation_outfit_fixture <- function() {
     "c_one", "top_c", "bottom_one", "shoes_one",
     "d_one", "top_d", "bottom_one", "shoes_one",
     "e_one", "top_e", "bottom_one", "shoes_one",
-    "f_one", "top_f", "bottom_one", "shoes_one"
+    "f_one", "top_f", "bottom_one", "shoes_one",
+    "g_one", "top_g", "bottom_one", "shoes_one"
   )
 }
 
-test_that("five-wear cooldown excludes recently worn tops", {
+test_that("six-wear cooldown excludes recently worn tops", {
   result <- select_recommended_outfit(
     recommendation_outfit_fixture(),
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e"),
+    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
     choose_index = choose_first_index
+  )
+
+  expect_equal(clothes_app_config$recommendation_cooldown, 6L)
+  expect_equal(result$effective_cooldown, 6L)
+  expect_equal(result$outfit$top_item_id, "top_g")
+})
+
+test_that("the cooldown counts wears regardless of the current mode", {
+  outfits <- recommendation_outfit_fixture() |>
+    dplyr::filter(.data$top_item_id %in% c("top_c", "top_d", "top_g"))
+
+  result <- select_recommended_outfit(
+    outfits,
+    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
+    choose_index = choose_first_index
+  )
+
+  expect_equal(result$effective_cooldown, 6L)
+  expect_equal(result$outfit$top_item_id, "top_g")
+})
+
+test_that("a smaller maximum cooldown can be supplied", {
+  result <- select_recommended_outfit(
+    recommendation_outfit_fixture(),
+    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
+    choose_index = choose_first_index,
+    maximum_cooldown = 5L
   )
 
   expect_equal(result$effective_cooldown, 5L)
@@ -63,16 +91,16 @@ test_that("five-wear cooldown excludes recently worn tops", {
 
 test_that("cooldown progressively relaxes until a candidate exists", {
   outfits <- recommendation_outfit_fixture() |>
-    dplyr::filter(.data$top_item_id == "top_e")
+    dplyr::filter(.data$top_item_id == "top_f")
 
   result <- select_recommended_outfit(
     outfits,
-    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e"),
+    worn_top_ids = c("top_a", "top_b", "top_c", "top_d", "top_e", "top_f"),
     choose_index = choose_first_index
   )
 
-  expect_equal(result$effective_cooldown, 4L)
-  expect_equal(result$outfit$top_item_id, "top_e")
+  expect_equal(result$effective_cooldown, 5L)
+  expect_equal(result$outfit$top_item_id, "top_f")
 })
 
 test_that("cooldown can relax to zero", {

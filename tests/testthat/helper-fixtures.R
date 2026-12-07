@@ -66,6 +66,30 @@ legacy_schema_sql <- function(
   )
 }
 
+legacy_cooldown_schema_sql <- function(
+  schema_path = file.path(project_root, "db", "schema.sql")
+) {
+  current_schema <- read_schema_sql(schema_path)
+  current_check <- "CHECK (effective_cooldown >= 0),"
+
+  if (!grepl(current_check, current_schema, fixed = TRUE)) {
+    stop("The schema no longer contains the expected cooldown check.")
+  }
+
+  sub(
+    current_check,
+    "CHECK (effective_cooldown BETWEEN 0 AND 5),",
+    current_schema,
+    fixed = TRUE
+  )
+}
+
+new_legacy_cooldown_test_database <- function() {
+  connection <- db_connect_local()
+  DBI::dbExecute(connection, legacy_cooldown_schema_sql())
+  connection
+}
+
 new_legacy_test_database <- function() {
   connection <- db_connect_local()
   DBI::dbExecute(connection, legacy_schema_sql())

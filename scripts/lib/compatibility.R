@@ -2,7 +2,8 @@ compatibility_reasons <- list(
   black_top_darkblue_bottom = "black_top_with_darkblue_bottom",
   silver_or_gray_top_khaki_or_gray_bottom =
     "silver_or_gray_top_with_khaki_or_gray_bottom",
-  gray_shoes_khaki_bottom = "gray_shoes_with_khaki_bottom"
+  gray_shoes_khaki_bottom = "gray_shoes_with_khaki_bottom",
+  purple_top_frenchroast_bottom = "purple_top_with_frenchroast_bottom"
 )
 
 catalog_items_for_outfits <- function(catalog, item_category, prefix) {
@@ -41,6 +42,8 @@ generate_outfits <- function(catalog) {
           compatibility_reasons$silver_or_gray_top_khaki_or_gray_bottom,
         shoes_color == "gray" & bottom_color == "khaki" ~
           compatibility_reasons$gray_shoes_khaki_bottom,
+        top_color == "purple" & bottom_color == "frenchroast" ~
+          compatibility_reasons$purple_top_frenchroast_bottom,
         TRUE ~ NA_character_
       ),
       is_compatible = is.na(exclusion_reason)

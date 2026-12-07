@@ -29,9 +29,11 @@ settings or recommendation history.
   recommendation or reveals the already-active one.
 - Only compatible outfits with three active, weather-eligible items can be
   selected.
-- The algorithm excludes tops from the last five confirmed outfits, ordered by
-  when they were worn. Elapsed days do not advance the cooldown. If that leaves
-  no candidates, it relaxes the cooldown one step at a time.
+- The algorithm excludes tops from the last six confirmed outfits, ordered by
+  when they were worn, whichever weather mode they were worn in. Elapsed days
+  do not advance the cooldown. If that leaves no candidates, it relaxes the
+  cooldown one step at a time. The length is `recommendation_cooldown` in
+  `R/config.R`.
 - It chooses an eligible top first and then a bottom-shoes combination, so tops
   with more combinations do not receive an unfair advantage.
 - **Give me another** avoids exact combinations already shown in the current

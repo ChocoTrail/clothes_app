@@ -113,6 +113,24 @@ The migration removes `resolved_at`, so the earlier app release is not a safe
 rollback target after step 5. Finish local testing before beginning this short
 maintenance sequence.
 
+The cooldown-limit release reverses that order, because its migration only
+widens what the database accepts:
+
+1. Run the full tests and regenerate `manifest.json`.
+2. Run `Rscript scripts/initialize_database.R` locally with
+   `MOTHERDUCK_TOKEN` set. It rebuilds the recommendations table in one
+   transaction, replacing the 0-to-5 cooldown check with a nonnegative check
+   and preserving settings, active recommendations, and history.
+3. Confirm the initializer prints `(effective_cooldown >= 0)` as the only
+   cooldown check. The currently deployed app keeps working, because every
+   cooldown it saves also satisfies the new check.
+4. Commit and push the release to `main`, then wait until that exact commit is
+   active on Connect Cloud.
+
+Pushing before step 2 would break new recommendations, because the new code
+saves a cooldown of six and the old check rejects it. Later changes to
+`recommendation_cooldown` in `R/config.R` need no migration.
+
 The deployment should then be checked in its standalone public view. Confirm
 the ready-state card, weather persistence, recommendation persistence after a
 refresh, rerolling, worn confirmation, history accordions, images, and the
